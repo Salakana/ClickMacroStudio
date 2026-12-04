@@ -199,8 +199,8 @@ static class Playback
             var step = profile.Steps[i];
             try
             {
-                if (step.MinMs < 0 || step.MaxMs < step.MinMs || step.MaxMs > 86400000)
-                    throw new ArgumentException("Delay must be an ordered range from 0 to 86400000 ms.");
+                if (step.MinMs < 0 || step.MaxMs < step.MinMs)
+                    throw new ArgumentException("Maximum delay must be at least the minimum delay, and both must be nonnegative.");
                 if (step.Action == ActionKind.KeyPress) Shortcut.Parse(step.Key);
                 if (!UsesPointer(step)) continue;
                 if (step.Target == TargetKind.Point && !Screen.AllScreens.Any(s => s.Bounds.Contains(step.X, step.Y)))

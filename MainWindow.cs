@@ -11,7 +11,19 @@ sealed class MainWindow : Form
         "ClickMacroStudio", "profiles.json");
 
     readonly List<Profile> profiles;
-    readonly Dictionary<Profile, CancellationTokenSource> running = [];
+    readonly Dictionary<Profile, ActiveRun> running = [];
+    readonly ListView runningList = new()
+    {
+        Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true,
+        HeaderStyle = ColumnHeaderStyle.Nonclickable
+    };
+
+    sealed class ActiveRun(string name)
+    {
+        public CancellationTokenSource Cancellation { get; } = new();
+        public ListViewItem Row { get; } = new(new[] { name, "", "", "" });
+        public long DueAt { get; set; }
+    }
     readonly Dictionary<int, (Profile Profile, Shortcut Shortcut)> registered = [];
     readonly ListBox profileList = new() { Dock = DockStyle.Fill, IntegralHeight = false };
     readonly DataGridView grid = new()
@@ -68,6 +80,7 @@ sealed class MainWindow : Form
         {
             Point p = Cursor.Position;
             pointer.Text = $"Pointer   X {p.X}   Y {p.Y}";
+            UpdateCountdowns();
         };
         pointerTimer.Start();
         Shown += (_, _) =>
@@ -97,10 +110,11 @@ sealed class MainWindow : Form
 
     void BuildLayout()
     {
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Padding = new Padding(12) };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 3, Padding = new Padding(12) };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 225));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 136));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         Controls.Add(layout);
 
@@ -144,7 +158,7 @@ sealed class MainWindow : Form
         AddButton(runBar, "Save profiles & apply shortcuts", SaveProfiles);
         runBar.Controls.Add(pointer);
         editor.Controls.Add(runBar, 0, 2);
-        editor.Controls.Add(LabelFor("Steps run top to bottom. Delays are in milliseconds and apply before each step. Match min and max for a fixed delay."), 0, 3);
+        editor.Controls.Add(LabelFor("Steps run top to bottom. Enter delays like 250ms, 2s, 1m 30s, 1h or 1d. Match min and max for a fixed delay."), 0, 3);
 
         AddChoiceColumn<ActionKind>(nameof(Step.Action), "Action", 150);
         AddChoiceColumn<TargetKind>(nameof(Step.Target), "Target", 100);
@@ -152,21 +166,43 @@ sealed class MainWindow : Form
         AddTextColumn(nameof(Step.Y), "Y", 68);
         AddTextColumn(nameof(Step.Width), "Width", 66);
         AddTextColumn(nameof(Step.Height), "Height", 66);
-        AddTextColumn(nameof(Step.MinMs), "Min ms", 82);
-        AddTextColumn(nameof(Step.MaxMs), "Max ms", 82);
+        AddTextColumn(nameof(Step.MinMs), "Min delay", 106);
+        AddTextColumn(nameof(Step.MaxMs), "Max delay", 106);
         AddTextColumn(nameof(Step.Key), "Key or chord", 120);
         grid.Columns[grid.Columns.Count - 1].ToolTipText =
             "For KeyPress only. Enter a key such as Space or a combination such as Ctrl+A.";
         AddChoiceColumn<StepPointerReturn>(nameof(Step.ReturnPointer), "Return pointer", 150);
         grid.Columns[grid.Columns.Count - 1].ToolTipText =
             "PreviousPosition restores the pointer to where it was immediately before this step.";
+        grid.CellFormatting += (_, e) =>
+        {
+            if (IsDelayColumn(e.ColumnIndex) && e.Value is int milliseconds)
+            {
+                e.Value = DelayText.Format(milliseconds);
+                e.FormattingApplied = true;
+            }
+        };
+        grid.CellValidating += (sender, e) =>
+        {
+            if (!grid.IsCurrentCellInEditMode || !IsDelayColumn(e.ColumnIndex) ||
+                DelayText.TryParse(e.FormattedValue?.ToString(), out _)) return;
+            status.Text = DelayText.InputHint + " Use whole milliseconds, up to 24d 20h 31m 23.647s.";
+            e.Cancel = true;
+        };
+        grid.CellParsing += (_, e) =>
+        {
+            if (!IsDelayColumn(e.ColumnIndex) || !DelayText.TryParse(e.Value?.ToString(), out int milliseconds))
+                return;
+            e.Value = milliseconds;
+            e.ParsingApplied = true;
+        };
         grid.DataSource = steps;
         grid.DataError += (_, e) =>
         {
             gridError = true;
             e.ThrowException = false;
             e.Cancel = true;
-            status.Text = "Enter whole numbers in coordinate, size and delay columns.";
+            status.Text = "Check the step value. Coordinates and sizes use whole numbers. " + DelayText.InputHint;
         };
         editor.Controls.Add(grid, 0, 4);
 
@@ -182,7 +218,18 @@ sealed class MainWindow : Form
         editor.Controls.Add(stepTools, 0, 5);
         layout.Controls.Add(editor, 1, 0);
 
-        layout.Controls.Add(status, 0, 1);
+        var monitor = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1 };
+        monitor.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        monitor.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        monitor.Controls.Add(LabelFor("Running profiles"), 0, 0);
+        runningList.Columns.Add("Profile", 230);
+        runningList.Columns.Add("Step", 105);
+        runningList.Columns.Add("Next action", 235);
+        runningList.Columns.Add("Sequences completed", 165);
+        monitor.Controls.Add(runningList, 0, 1);
+        layout.Controls.Add(monitor, 0, 1);
+        layout.SetColumnSpan(monitor, 2);
+        layout.Controls.Add(status, 0, 2);
         layout.SetColumnSpan(status, 2);
         profileList.SelectedIndexChanged += (_, _) =>
         {
@@ -206,6 +253,9 @@ sealed class MainWindow : Form
             DataPropertyName = property, HeaderText = title, Width = width,
             SortMode = DataGridViewColumnSortMode.NotSortable
         });
+
+    bool IsDelayColumn(int index) => index >= 0 &&
+        grid.Columns[index].DataPropertyName is nameof(Step.MinMs) or nameof(Step.MaxMs);
 
     bool CommitEditor()
     {
@@ -292,7 +342,7 @@ sealed class MainWindow : Form
         if (selected == null || !CommitEditor()) return;
         Profile profile = selected;
         if (MessageBox.Show(this, $"Delete {profile.Name}?", Text, MessageBoxButtons.YesNo) != DialogResult.Yes) return;
-        if (running.TryGetValue(profile, out var cancellation)) cancellation.Cancel();
+        if (running.TryGetValue(profile, out var active)) active.Cancellation.Cancel();
         foreach (int id in registered.Where(entry => entry.Value.Profile == profile).Select(entry => entry.Key).ToArray())
         {
             Native.UnregisterHotKey(Handle, id);
@@ -519,22 +569,23 @@ sealed class MainWindow : Form
     void Toggle(Profile profile)
     {
         if (closing || picking) return;
-        if (running.TryGetValue(profile, out var active)) { active.Cancel(); return; }
+        if (running.TryGetValue(profile, out var active)) { active.Cancellation.Cancel(); return; }
         try
         {
             if (profile == selected && !CommitEditor()) return;
             Profile snapshot = profile.Copy();
             Playback.Validate(snapshot);
-            var cancellation = new CancellationTokenSource();
-            running.Add(profile, cancellation);
-            _ = RunProfile(profile, snapshot, cancellation);
+            var run = new ActiveRun(snapshot.Name);
+            running.Add(profile, run);
+            runningList.Items.Add(run.Row);
+            _ = RunProfile(profile, snapshot, run);
         }
         catch (Exception e) { status.Text = $"Could not start {profile.Name}: {ErrorText(e)}"; }
     }
 
-    async Task RunProfile(Profile profile, Profile snapshot, CancellationTokenSource source)
+    async Task RunProfile(Profile profile, Profile snapshot, ActiveRun run)
     {
-        CancellationToken token = source.Token;
+        CancellationToken token = run.Cancellation.Token;
         Point? origin = null;
         long completed = 0;
         int stepNumber = 0;
@@ -550,7 +601,10 @@ sealed class MainWindow : Form
                 {
                     stepNumber++;
                     int delay = Playback.RandomBetween(step.MinMs, step.MaxMs);
-                    status.Text = $"{snapshot.Name} running. Step {stepNumber} of {snapshot.Steps.Count} starts in {delay / 1000.0:0.###} s. Sequences completed: {completed}.";
+                    run.Row.SubItems[1].Text = $"{stepNumber} / {snapshot.Steps.Count}";
+                    run.Row.SubItems[3].Text = limit == 0 ? completed.ToString() : $"{completed} / {limit}";
+                    run.DueAt = Environment.TickCount64 + delay;
+                    UpdateCountdown(run, Environment.TickCount64);
                     await Task.Delay(Math.Max(1, delay), token);
                     token.ThrowIfCancellationRequested();
                     if (step.Action == ActionKind.KeyPress &&
@@ -572,7 +626,8 @@ sealed class MainWindow : Form
         {
             if (snapshot.Restore == RestoreKind.AtEnd && origin is Point original) Cursor.Position = original;
             running.Remove(profile);
-            source.Dispose();
+            runningList.Items.Remove(run.Row);
+            run.Cancellation.Dispose();
             if (!closing)
             {
                 RefreshRunningLabels();
@@ -582,12 +637,27 @@ sealed class MainWindow : Form
         }
     }
 
+    void UpdateCountdowns()
+    {
+        long now = Environment.TickCount64;
+        foreach (ActiveRun run in running.Values) UpdateCountdown(run, now);
+    }
+
+    static void UpdateCountdown(ActiveRun run, long now)
+    {
+        var cell = run.Row.SubItems[2];
+        string text = run.Cancellation.IsCancellationRequested
+            ? "Stopping…"
+            : DelayText.Format((int)Math.Max(0, run.DueAt - now));
+        if (cell.Text != text) cell.Text = text;
+    }
+
     static string ErrorText(Exception error) => string.IsNullOrWhiteSpace(error.Message)
         ? error.GetType().Name : error.Message;
 
     void StopAll()
     {
-        foreach (var source in running.Values.ToArray()) source.Cancel();
+        foreach (var run in running.Values.ToArray()) run.Cancellation.Cancel();
     }
 
     protected override void WndProc(ref Message message)

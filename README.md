@@ -20,7 +20,7 @@ The publish command puts the portable app in `bin\Release\net10.0-windows\win-x6
 1. Select a profile, or use **New** or **Duplicate**. Set its name, optional shortcut, repeat range, and pointer restoration.
 2. Edit the step table. Use **Add step**, **Duplicate step**, **Remove step**, and the reorder buttons to build a sequence. Click a cell or press **F2** to edit it.
 3. Click **Save profiles & apply shortcuts** to keep edits and register shortcuts. Use **Start profile**, **Start all**, or a registered shortcut. The shortcut toggles its profile even when the app is minimized.
-4. Use **Stop all** to cancel every sequence. A running profile uses the settings it had when it started. Stop and restart it to apply edits to that run.
+4. Watch **Running profiles** for each active profile’s current step, time until its next action, and completed sequences. Use **Stop all** to cancel every sequence. A running profile uses the settings it had when it started. Stop and restart it to apply edits to that run.
 
 Use **Capture shortcut** to fill the selected profile's shortcut, or select a **KeyPress** step and use **Capture step key**. Hold any modifiers, press the final key, then release it to confirm. Use the dialog's **Cancel** button to leave the field as it was. Stop any running profiles before capturing. Windows-reserved shortcuts can be intercepted by the operating system. Save the profile to apply changes to its global shortcut.
 
@@ -44,7 +44,7 @@ Profiles are kept in `%LOCALAPPDATA%\ClickMacroStudio\profiles.json`.
 | Target | Cursor, fixed Point, random Rectangle, or random Desktop position. |
 | X / Y | Desktop coordinates for Point, or the rectangle's top-left corner. Negative coordinates work on monitors left of or above the primary display. |
 | Width / Height | Rectangle dimensions in pixels. Only on-screen pixels are eligible. |
-| Min ms / Max ms | Delay before this step, including the first step. Both values may be zero for playback with no intentional delay. |
+| Min delay / Max delay | Delay before this step, including the first step. Enter durations such as `250ms`, `2.5s`, `1m 30s`, `1h`, or `1d`. Bare numbers still mean milliseconds. Both values may be zero for playback with no intentional delay. The maximum is 24d 20h 31m 23.647s. |
 | Key or chord | For KeyPress only. Enter a single key such as `Space` or `Enter`, or keys pressed together such as `Ctrl+A`. |
 | Return pointer | `UseProfile` follows the profile setting. `PreviousPosition` returns the pointer immediately after this step moves it. `KeepPosition` leaves the pointer at the step's destination so a later Cursor step can use that location. |
 
