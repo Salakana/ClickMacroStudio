@@ -1,15 +1,9 @@
 using System.ComponentModel;
-using System.Text.Json;
 
 namespace ClickMacroStudio;
 
 sealed class MainWindow : Form
 {
-    static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
-    static readonly string StoragePath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "ClickMacroStudio", "profiles.json");
-
     readonly List<Profile> profiles;
     readonly Dictionary<Profile, ActiveRun> running = [];
     readonly ListView runningList = new()
@@ -48,7 +42,8 @@ sealed class MainWindow : Form
     readonly Button toggleButton = new() { AutoSize = true };
     readonly System.Windows.Forms.Timer pointerTimer = new() { Interval = 200 };
     Profile? selected;
-    bool loading, closing, picking, gridError;
+    bool loading, closing, picking, gridError, profileReadFailed;
+    string savedProfiles;
     int nextHotkeyId = 1;
 
     public MainWindow()
@@ -63,16 +58,16 @@ sealed class MainWindow : Form
         string initialStatus = "Ready";
         try
         {
-            profiles = File.Exists(StoragePath)
-                ? JsonSerializer.Deserialize<List<Profile>>(File.ReadAllText(StoragePath), JsonOptions) ?? []
-                : [];
+            profiles = File.Exists(ProfileStorage.LocalPath) ? ProfileStorage.Read(ProfileStorage.LocalPath) : [];
         }
         catch (Exception e)
         {
             profiles = [];
+            profileReadFailed = true;
             initialStatus = $"Could not load profiles: {e.Message}";
         }
         if (profiles.Count == 0) profiles.Add(new Profile());
+        savedProfiles = ProfileStorage.Serialize(profiles);
 
         BuildLayout();
         RestoreProfileList(profiles[0]);
@@ -156,6 +151,8 @@ sealed class MainWindow : Form
         });
         AddButton(runBar, "Stop all", StopAll);
         AddButton(runBar, "Save profiles & apply shortcuts", SaveProfiles);
+        AddButton(runBar, "Export profiles", ExportProfiles);
+        AddButton(runBar, "Import profiles", ImportProfiles);
         runBar.Controls.Add(pointer);
         editor.Controls.Add(runBar, 0, 2);
         editor.Controls.Add(LabelFor("Steps run top to bottom. Enter delays like 250ms, 2s, 1m 30s, 1h or 1d. Match min and max for a fixed delay."), 0, 3);
@@ -509,25 +506,90 @@ sealed class MainWindow : Form
         if (!CommitEditor()) return;
         try
         {
-            var shortcutSet = new HashSet<Shortcut>();
-            foreach (Profile profile in profiles.Where(p => p.Shortcut.Length > 0))
-            {
-                if (!shortcutSet.Add(Shortcut.Parse(profile.Shortcut)))
-                    throw new ArgumentException($"Duplicate shortcut on {profile.Name}.");
-            }
-            Directory.CreateDirectory(Path.GetDirectoryName(StoragePath)!);
-            string temporary = StoragePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                File.WriteAllText(temporary, JsonSerializer.Serialize(profiles, JsonOptions));
-                File.Move(temporary, StoragePath, true);
-            }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            PersistProfiles(ProfileStorage.Serialize(profiles));
             RefreshRunningLabels();
             string failures = RegisterShortcuts();
             status.Text = failures.Length == 0 ? "Profiles saved and shortcuts applied." : "Profiles saved. " + failures;
         }
-        catch (Exception e) { status.Text = e.Message; }
+        catch (Exception e) { status.Text = $"Could not save profiles: {ErrorText(e)}"; }
+    }
+
+    void PersistProfiles(string contents)
+    {
+        string? previousPath = profileReadFailed
+            ? Path.Combine(Path.GetDirectoryName(ProfileStorage.LocalPath)!, $"profiles.before-recovery-{Guid.NewGuid():N}.json")
+            : null;
+        ProfileStorage.Write(ProfileStorage.LocalPath, contents, previousPath);
+        savedProfiles = contents;
+        profileReadFailed = false;
+    }
+
+    void ExportProfiles()
+    {
+        if (!CommitEditor()) return;
+        using var dialog = new SaveFileDialog
+        {
+            Title = "Export Click Macro Studio profiles",
+            Filter = "Profile files (*.json)|*.json",
+            DefaultExt = "json",
+            FileName = "ClickMacroStudio-Profiles.json",
+            InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            OverwritePrompt = true
+        };
+        picking = true;
+        try
+        {
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            if (string.Equals(Path.GetFullPath(dialog.FileName), ProfileStorage.LocalPath, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Choose a separate file for the backup.");
+            ProfileStorage.Write(dialog.FileName, profiles);
+            status.Text = $"Exported {profiles.Count} profile(s) to {dialog.FileName}.";
+        }
+        catch (Exception e) { status.Text = $"Could not export profiles: {ErrorText(e)}"; }
+        finally { picking = false; }
+    }
+
+    void ImportProfiles()
+    {
+        if (running.Count > 0)
+        {
+            status.Text = "Stop the running profiles before importing.";
+            return;
+        }
+
+        using var dialog = new OpenFileDialog
+        {
+            Title = "Import Click Macro Studio profiles",
+            Filter = "Profile files (*.json)|*.json",
+            InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+        };
+        picking = true;
+        try
+        {
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            List<Profile> imported = ProfileStorage.Read(dialog.FileName);
+            if (imported.Count == 0) throw new InvalidDataException("This file contains no profiles.");
+            if (MessageBox.Show(this,
+                $"Replace the current profiles and any unsaved edits with {imported.Count} imported profile(s)?",
+                "Import profiles", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+
+            string previousPath = Path.Combine(Path.GetDirectoryName(ProfileStorage.LocalPath)!,
+                $"profiles.before-import-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.json");
+            string contents = ProfileStorage.Serialize(imported);
+            ProfileStorage.Write(ProfileStorage.LocalPath, contents, previousPath);
+            savedProfiles = contents;
+            profileReadFailed = false;
+            grid.CancelEdit();
+            profiles.Clear();
+            profiles.AddRange(imported);
+            RestoreProfileList(profiles[0]);
+            string failures = RegisterShortcuts();
+            status.Text = $"Imported and saved {imported.Count} profile(s)." +
+                (failures.Length == 0 ? "" : " " + failures);
+        }
+        catch (Exception e) { status.Text = $"Could not import profiles: {ErrorText(e)}"; }
+        finally { picking = false; }
     }
 
     string RegisterShortcuts()
@@ -535,13 +597,17 @@ sealed class MainWindow : Form
         foreach (int id in registered.Keys) Native.UnregisterHotKey(Handle, id);
         registered.Clear();
         var failures = new List<string>();
+        var applied = new HashSet<Shortcut>();
         foreach (Profile profile in profiles.Where(p => !string.IsNullOrWhiteSpace(p.Shortcut)))
         {
             try
             {
                 Shortcut shortcut = Shortcut.Parse(profile.Shortcut);
+                if (applied.Contains(shortcut))
+                    throw new InvalidOperationException($"{profile.Shortcut} is already assigned to another profile");
                 if (!TryRegisterShortcut(profile, shortcut))
                     throw new InvalidOperationException($"{profile.Shortcut} is unavailable");
+                applied.Add(shortcut);
             }
             catch (Exception e) { failures.Add($"{profile.Name}: {e.Message}"); }
         }
@@ -674,6 +740,26 @@ sealed class MainWindow : Form
     {
         base.OnFormClosing(e);
         if (e.Cancel) return;
+        if (!closing)
+        {
+            try
+            {
+                if (!CommitEditor())
+                {
+                    e.Cancel = true;
+                    return;
+                }
+                string contents = ProfileStorage.Serialize(profiles);
+                if (!string.Equals(contents, savedProfiles, StringComparison.Ordinal))
+                    PersistProfiles(contents);
+            }
+            catch (Exception error)
+            {
+                e.Cancel = true;
+                status.Text = $"Could not save profiles before closing: {ErrorText(error)}";
+                return;
+            }
+        }
         closing = true;
         if (running.Count > 0)
         {

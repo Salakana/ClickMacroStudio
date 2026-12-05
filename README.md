@@ -24,7 +24,10 @@ The publish command puts the portable app in `bin\Release\net10.0-windows\win-x6
 
 Use **Capture shortcut** to fill the selected profile's shortcut, or select a **KeyPress** step and use **Capture step key**. Hold any modifiers, press the final key, then release it to confirm. Use the dialog's **Cancel** button to leave the field as it was. Stop any running profiles before capturing. Windows-reserved shortcuts can be intercepted by the operating system. Save the profile to apply changes to its global shortcut.
 
-Profiles are kept in `%LOCALAPPDATA%\ClickMacroStudio\profiles.json`.
+Profiles are kept in `%LOCALAPPDATA%\ClickMacroStudio\profiles.json`. Changes are saved automatically when you close the app. Use **Save profiles & apply shortcuts** to save and apply new shortcuts without closing. A shortcut conflict is reported separately and does not prevent the profiles from being saved.
+
+**Export profiles** saves all profiles, steps, and shortcuts to a JSON file you choose. Save that file outside the project folder before updating. **Import profiles** loads the JSON file, replaces the current list after confirmation, and saves it for the next launch. The app keeps a copy of the previously saved profiles in the profile folder if a saved file exists. Stop active profiles before importing. The backup from the standalone backup script also works with **Import profiles**.
+
 
 ### Profile settings
 
